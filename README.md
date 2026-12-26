@@ -46,6 +46,12 @@ Topluluğun yalnızca üyelerinin bilgisayarlarında yaşar; herkes birbirine do
   </tr>
 </table>
 
+## v1.6.8'de yenilikler
+
+- **Bilgisayar açılınca başlat:** Windows/Mac açılışında YANKI başlar; isteğe bağlı olarak pencere açılmadan simgede bekler.
+- **Ses odası taşıma (yöneticiler):** Kişiyi sürükleyip başka bir ses odasına bırak ya da odaya sağ tıklayıp "Odadakileri taşı…" ile birden fazla kişiyi taşı. İstek imzalıdır; taşınan kişinin YANKI'sı isteği gönderenin yönetici olduğunu kendi sunucu verisinden doğrular. Sunucunun kurucusu taşınamaz.
+- **Profil yedeği:** Kimlik anahtarı, profil, sunucu ve özel sohbet kayıtları ile arayüz ayarları tek bir `.yanki` dosyasına aktarılır (scrypt + AES-256-GCM, parolayla). Geri yüklerken önceki veriler silinmez, `p2p-onceki-…` klasöründe saklanır. İndirilen dosyaların önbelleği yedeğe girmez.
+
 ## v1.6.5'te yenilikler
 
 - **Sesli duyuru:** Ses kanalına biri girince "Ayşe geldi." diye söylenir (isteğe bağlı: ayrılınca da). Bilgisayarın konuşma motoru kullanılır, ek dosya yoktur.
@@ -128,8 +134,8 @@ npm run start:2   # aynı bilgisayarda ikinci bir kullanıcıyla denemek için
 ## Kurulum dosyası üretme
 
 ```bash
-npm run dist:win   # Windows'ta → dist/YANKI-1.6.7-win-x64.exe ve kurulumsuz .zip
-npm run dist:mac   # macOS'ta  → dist/YANKI-1.6.7-mac-arm64.dmg / mac-x64.dmg (+ güncelleme için .zip)
+npm run dist:win   # Windows'ta → dist/YANKI-1.6.8-win-x64.exe ve kurulumsuz .zip
+npm run dist:mac   # macOS'ta  → dist/YANKI-1.6.8-mac-arm64.dmg / mac-x64.dmg (+ güncelleme için .zip)
 ```
 
 İki platformu birden derlemek için `v1.2.0` gibi bir etiket gönder. `.github/workflows/build.yml` iki platformu derler, sürüm notlarını `renderer/changelog.js`'ten üretir ve Releases sayfasında yayınlar. Uygulamalar güncellemeyi bu sayfadan alır.

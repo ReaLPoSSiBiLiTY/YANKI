@@ -53,4 +53,41 @@ assert.ok(CODES.CapsLock && CODES.KeyV && CODES.Backquote)
 assert.strictEqual(ptt.configure({ on: true, key: { t: 'mouse', b: 0 } }).reason, 'key') // sol tık atanamaz
 ptt.stop()
 
+// Profil yedeği: dışa aktar → içe aktar, yanlış parola, zararlı yollar
+{
+  const fs = require('fs'); const os = require('os'); const path = require('path')
+  const bk = require('../src/backup')
+  const A = fs.mkdtempSync(path.join(os.tmpdir(), 'yk-a-'))
+  const B = fs.mkdtempSync(path.join(os.tmpdir(), 'yk-b-'))
+  const sid = 'a'.repeat(64)
+  fs.mkdirSync(path.join(A, 'p2p', 'servers', sid), { recursive: true })
+  fs.writeFileSync(path.join(A, 'p2p', 'identity.json'), JSON.stringify({ seed: 'b'.repeat(64), xseed: 'c'.repeat(64) }))
+  fs.writeFileSync(path.join(A, 'p2p', 'profile.json'), '{"name":"Ayşe"}')
+  fs.writeFileSync(path.join(A, 'p2p', 'servers', sid, 'ops.jsonl'), '{"x":1}\n')
+  fs.mkdirSync(path.join(A, 'p2p', 'files'), { recursive: true })
+  fs.writeFileSync(path.join(A, 'p2p', 'files', 'big'), 'cache')
+  assert.throws(() => bk.exportBackup(A, 'kisa', {}))
+  const buf = bk.exportBackup(A, 'gizli-parola', { 'yanki.settings': '{"a":1}', 'baska': 'x' }, { me: 'd'.repeat(64), name: 'Ayşe' })
+  const info = bk.readInfo(buf)
+  assert.strictEqual(info.name, 'Ayşe')
+  assert.throws(() => bk.decrypt(info, 'yanlis-parola'), e => e.code === 'password')
+  const payload = bk.decrypt(info, 'gizli-parola')
+  assert.ok(!Object.keys(payload.files).some(k => k.includes('files/')), 'önbellek yedeklenmez')
+  payload.files['../evil.txt'] = Buffer.from('x').toString('base64')
+  payload.files['p2p/servers/' + sid + '/../../../evil2'] = Buffer.from('x').toString('base64')
+  fs.mkdirSync(path.join(B, 'p2p'), { recursive: true })
+  fs.writeFileSync(path.join(B, 'p2p', 'identity.json'), '{"seed":"eski"}')
+  const kept = bk.restore(B, payload)
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(B, 'p2p', 'identity.json'))).seed, 'b'.repeat(64))
+  assert.strictEqual(fs.readFileSync(path.join(B, 'p2p', 'servers', sid, 'ops.jsonl'), 'utf8'), '{"x":1}\n')
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(kept, 'identity.json'))).seed, 'eski', 'eski kimlik saklandı')
+  assert.ok(!fs.existsSync(path.join(B, '..', 'evil.txt')) && !fs.existsSync(path.join(B, 'evil2')))
+  assert.deepStrictEqual(bk.takeLocal(B), { 'yanki.settings': '{"a":1}' })
+  assert.strictEqual(bk.takeLocal(B), null)
+  // Kurcalanmış başlık (ad değiştirilmiş) açılmaz
+  const t = JSON.parse(buf.toString()); t.name = 'Başkası'
+  assert.throws(() => bk.decrypt(bk.readInfo(Buffer.from(JSON.stringify(t))), 'gizli-parola'))
+  fs.rmSync(A, { recursive: true, force: true }); fs.rmSync(B, { recursive: true, force: true })
+}
+
 console.log('✓ Birim testleri geçti')

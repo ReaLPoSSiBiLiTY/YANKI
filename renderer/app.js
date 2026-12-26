@@ -32,6 +32,14 @@ const drawVoice = throttleRaf(() => { if (S.winHidden) return; renderVoiceInSide
 // Başlatma ve olaylar
 // =====================================================================
 async function init () {
+  // Profil yedeğinden yeni geri yüklendiyse bu bilgisayardaki arayüz ayarlarını da geri koy
+  const restored = await api.takeRestoredLocal?.().catch(() => null)
+  if (restored && typeof restored === 'object' && Object.keys(restored).length) {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('yanki.')) localStorage.removeItem(k)
+    for (const [k, v] of Object.entries(restored)) { try { localStorage.setItem(k, v) } catch {} }
+    location.reload()
+    return
+  }
   await loadCustomThemeImage()
   applyTheme(settings.theme)
   const r = await api.init()
@@ -149,6 +157,7 @@ async function onEvent (ev) {
     case 'eph':
       if (ev.kind === 'voice') voice.onState(ev.server, ev.from, ev.data)
       else if (ev.kind === 'game') onGameEph(ev.server, ev.from, ev.data)
+      else if (ev.kind === 'move') onMoveEph(ev.server, ev.from, ev.data)
       else if (ev.kind === 'typing' && ev.data && typeof ev.data.channel === 'string') {
         setTyping(ev.server + ':' + ev.data.channel, ev.from)
       }
@@ -570,7 +579,7 @@ function renderVoiceInSidebar () {
     const list = voice.participants(S.server, cid)
     const ch = m?.channels?.find(c => c.id === cid)
     box.innerHTML = list.map(p => `
-      <div class="vu" data-act="user" data-key="${p.key}">
+      <div class="vu" data-act="user" data-key="${p.key}" ${m?.isAdmin ? 'draggable="true" title="Başka bir ses odasına sürükleyerek taşıyabilirsin"' : ''}>
         ${avatarFull(p.key, 26)}
         <span class="vu-text">
           <span class="vu-name ${p.self ? 'self' : ''}" style="${colorOf(p.key) ? `color:${colorOf(p.key)}` : ''}">${esc(nameOf(p.key))}</span>
@@ -1521,6 +1530,7 @@ function openProfileSetup () {
       <img class="hero-word" src="assets/word.svg" alt="YANKI">
       <p class="muted">Kimliğin bu bilgisayarda oluşturulan bir şifreleme anahtarıdır — hesap, e-posta veya şifre yok. Sadece nasıl görüneceğini seç.</p>
       <label>Görünen ad<input id="su-name" maxlength="32" placeholder="ör. ReaLPoSSiBiLiTY"></label>
+      <p class="small">Format attın ya da bilgisayar mı değiştirdin? <button class="linkish" data-act="backup-import">Profil yedeğinden geri yükle</button></p>
       <p class="muted small">Devam ederek paylaştığın içerikten kendinin sorumlu olduğunu kabul edersin. YANKI ücretsizdir ve "olduğu gibi" sunulur; ayrıntılar Ayarlar › Hakkında'da.</p>
     </div>`)
   openModal({
@@ -1580,6 +1590,7 @@ async function openSettings (tab = 'profile') {
             <p class="muted small">Hareketli GIF desteklenir: avatar en fazla 2,5 MB, banner en fazla 5 MB. GIF'ler kırpılmadan, olduğu gibi yüklenir.</p>
             <label class="row gap center">Profil rengi <input type="color" data-f="color" value="${draft.color || '#ff4f8b'}"></label>
             <div class="row gap"><button class="btn primary" id="pe-save">Değişiklikleri kaydet</button></div>
+            ${backupSectionHTML()}
           </div>
           <div class="pv">
             <div class="pv-banner"></div>
@@ -1790,6 +1801,7 @@ async function openSettings (tab = 'profile') {
           <p class="muted small">Duyurular bilgisayarının konuşma sesiyle okunur; oyundayken ya da sohbet ekranındayken kimin geldiğini anlarsın. Türkçe ses yüklü değilse ${S.platform === 'darwin' ? 'Sistem Ayarları › Erişilebilirlik › Seslendirilen İçerik' : 'Ayarlar › Saat ve dil › Konuşma'} bölümünden Türkçe bir ses ekleyebilirsin.</p>
           <h4>Pencere</h4>
           <label class="check"><input type="checkbox" id="nt-tray" ${settings.closeToTray !== false ? 'checked' : ''}> Pencereyi kapatınca YANKI arka planda çalışmaya devam etsin</label>
+          <div id="as-box"></div>
           <p class="muted small">${S.platform === 'darwin' ? 'Tamamen kapatmak için menü çubuğundaki YANKI simgesinden "Çıkış"ı seç ya da ⌘Q kullan.' : 'YANKI görev çubuğunun sağındaki simgelere iner. Tamamen kapatmak için oradaki YANKI simgesine sağ tıklayıp "Çıkış"ı seç.'}</p>
         </div>`
       $('#nt-mode', pane).addEventListener('change', e => { settings.notify = e.target.value; saveSettings() })
@@ -1799,6 +1811,7 @@ async function openSettings (tab = 'profile') {
       $('#nt-tts', pane).addEventListener('input', e => { settings.ttsVolume = +e.target.value; $('#nt-tv', pane).textContent = '%' + e.target.value; saveSettings() })
       $('#nt-try', pane).addEventListener('click', () => say(`${(S.profile.name || 'Ben').replace(/[^\p{L}\p{N}\s'.-]/gu, ' ').trim() || 'Biri'} geldi.`))
       $('#nt-tray', pane).addEventListener('change', e => { settings.closeToTray = e.target.checked; saveSettings(); api.setCloseToTray?.(settings.closeToTray) })
+      autostartBox($('#as-box', pane))
     } else if (k === 'a11y') {
       a11yPane(pane)
     } else if (k === 'net') {
@@ -1807,6 +1820,7 @@ async function openSettings (tab = 'profile') {
           <h4>Kimliğin ve arkadaş kodun</h4>
           <div class="invite-box"><code>yanki://arkadas/${S.me}</code><button class="btn small" id="net-copy">${icon('copy', 15)}</button></div>
           <p class="muted small">Bu ed25519 açık anahtarıdır. Gizli anahtar yalnızca bu bilgisayarda saklanır; tüm mesajların onunla imzalanır.</p>
+          ${backupSectionHTML()}
           <h4>Bağlantı önizlemeleri</h4>
           <label class="check"><input type="checkbox" id="net-prev" ${settings.linkPreviews ? 'checked' : ''}> Paylaşılan bağlantıların başlık/görsel önizlemesini getir</label>
           <p class="muted small">Önizleme, bağlantıyı senin bilgisayarının indirmesiyle oluşturulur (IP adresin o siteye görünür).</p>
@@ -2059,6 +2073,8 @@ async function onClick (e) {
     case 'bots-admin': closePopup(); openBotsModal(); break
     case 'my-profile': statusMenu(a); break
     case 'games': openGames(); break
+    case 'backup-export': openExportModal(); break
+    case 'backup-import': openImportFlow(); break
     case 'screen-quality': screenQualityMenu(a); break
     case 'pip': togglePip(a.dataset.key); break
     case 'settings': openSettings('profile'); break
@@ -2183,11 +2199,19 @@ function onContext (e) {
     if (st === 'none') items.push({ label: 'Arkadaş ekle', icon: 'userPlus', onClick: () => friendAction('friend-add', key) })
     if (st === 'incoming') items.push({ label: 'İsteği kabul et', icon: 'check', onClick: () => friendAction('friend-accept', key) })
     if (st === 'friends') items.push({ label: 'Arkadaşlıktan çıkar', icon: 'userX', danger: true, onClick: () => friendAction('friend-remove', key) })
+    const vbox = userEl.closest('.voice-users')
+    if (vbox && S.mode === 'server' && curMeta()?.isAdmin) items.unshift({ label: 'Başka odaya taşı…', icon: 'volume', onClick: () => openMoveModal(S.server, vbox.dataset.voice, [key]) }, '-')
     items.push('-', { label: 'Engelle', icon: 'ban', danger: true, onClick: () => friendAction('block', key) })
     menu(items, pointAnchor(e), { align: 'below' })
+  } else if (userEl && userEl.dataset.key === S.me && userEl.closest('.voice-users') && S.mode === 'server' && curMeta()?.isAdmin) {
+    e.preventDefault()
+    const vbox = userEl.closest('.voice-users')
+    menu([{ label: 'Başka odaya taşı…', icon: 'volume', onClick: () => openMoveModal(S.server, vbox.dataset.voice, [S.me]) }], pointAnchor(e), { align: 'below' })
   } else if (ch && S.mode === 'server' && curMeta()?.isAdmin) {
     e.preventDefault()
-    menu([{ label: 'Kanalı düzenle', icon: 'settings', onClick: () => channelModal(ch.dataset.id) }, { label: 'Botlar', icon: 'bot', onClick: openBotsModal }], pointAnchor(e), { align: 'below' })
+    const items = [{ label: 'Kanalı düzenle', icon: 'settings', onClick: () => channelModal(ch.dataset.id) }, { label: 'Botlar', icon: 'bot', onClick: openBotsModal }]
+    if (ch.classList.contains('voice') && voice.participants(S.server, ch.dataset.id).length) items.unshift({ label: 'Odadakileri taşı…', icon: 'users', onClick: () => openMoveModal(S.server, ch.dataset.id) }, '-')
+    menu(items, pointAnchor(e), { align: 'below' })
   } else if (srv) {
     e.preventDefault()
     const sm = S.meta.get(srv.dataset.id)

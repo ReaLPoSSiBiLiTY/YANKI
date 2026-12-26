@@ -3,6 +3,16 @@
 // (scripts/release-notes.js) bu listeden üretilir. Yeni sürümde en üste ekle.
 const CHANGELOG = [
   {
+    version: '1.6.8',
+    date: '2026-12-27',
+    title: 'Açılışta başlat, oda taşıma ve profil yedeği',
+    items: [
+      { icon: 'power', title: 'Bilgisayar açılınca başlat', desc: 'Ayarlar › Bildirimler ve pencere: Windows ya da Mac açılınca YANKI kendiliğinden başlasın. İstersen pencere açılmadan, görev çubuğunun sağındaki simgelerde (Mac\'te menü çubuğunda) bekler.' },
+      { icon: 'volume', title: 'Kişileri başka ses odasına taşı', desc: 'Yöneticiler, ses odasındaki birini kenar çubuğunda başka bir ses odasının üstüne sürükleyerek taşıyabilir. Birden fazla kişi için ses odasına sağ tıklayıp "Odadakileri taşı…" seç. Taşınan kişiye kimin taşıdığı söylenir; yönetici olmayanların istekleri yok sayılır.' },
+      { icon: 'download', title: 'Profil yedeği', desc: 'Ayarlar › Profilim › Profili dışa aktar: kimliğin, profilin, sunucuların, özel mesajların ve ayarların parolalı tek bir .yanki dosyasına kaydedilir. Format sonrası YANKI\'yı kurunca ilk ekrandaki "Profil yedeğinden geri yükle" ile aynı kullanıcı olarak devam edersin.' }
+    ]
+  },
+  {
     version: '1.6.7',
     date: '2026-11-13',
     title: 'Oyun simgeleri düzeltmesi',

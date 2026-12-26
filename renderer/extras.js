@@ -1476,4 +1476,197 @@ function pttPane (box) {
   })
 }
 
-Object.assign(window, { say, hookAnnouncements, startPip, stopPip, togglePip, pipOn, screenQualityMenu, applyPtt, pttPane, keyLabel, onGameEph, lobbiesIn, openGames, loadGames, STATUS, statusOf, isDnd, setMyStatus, statusMenu, startStats, noteSent, bump, publishStats, badgesHTML, versionHTML, fmtDur, sinceHTML, applyA11y, a11yPane, verCmp, postponeUpdate, onUpdateReady, installUpdate, updBanner, fmtRate, netLine, openNetStats, refreshNetStats, stageFiles, stagedFilesHTML, takeStagedFiles, filesHTML, updateFileCards, downloadFileFrom, onFileProgress, openLink, fmtSize, GROUP_ICONS, groupBadges, INVITE_REASONS, errText, openInviteModal, renderLock, plainText, mentionsToNames, namesToMentions, mentionMap, renderMentionHints, closeMentions, bindMentions, addMention, clearMention, mentionCount, serverMentions, canPoll, openPollCreator, startDM, openMiniDM, closeMiniDM, bindMiniDM, miniOnDM, loadMini, groupChip, groupById, openGroupsModal, groupMenu, voiceAllowed, onUpdateAvailable, updateProgress, openUpdateModal, checkForUpdates, showWhatsNew, maybeShowWhatsNew })
+// =====================================================================
+// 1.6.8: Yöneticiler, ses odasındaki kişileri başka bir ses odasına taşıyabilir
+// =====================================================================
+// Taşıma isteği imzalı anlık mesajla gider; taşınan kişinin YANKI'sı isteği gönderenin
+// gerçekten yönetici olduğunu kendi sunucu verisinden doğrular, sonra kendisi odayı değiştirir.
+const voiceChannels = (m) => (m?.channels || []).filter(c => c.kind === 'voice')
+
+function moveUsers (server, from, keys, to) {
+  const m = S.meta.get(server)
+  const ch = voiceChannels(m).find(c => c.id === to)
+  if (!ch || !keys.length) return
+  const others = keys.filter(k => k !== S.me)
+  if (others.length) api.eph(server, 'move', { from, to, keys: others.slice(0, 50) })
+  if (keys.includes(S.me) && voice.server === server && voice.channel === from) voice.join(server, to).then(() => renderAll())
+  toast(`${keys.length === 1 ? nameOf(keys[0]) : keys.length + ' kişi'} “${ch.name}” odasına taşınıyor.`, 2500)
+}
+
+function onMoveEph (server, from, d) {
+  if (!d || !Array.isArray(d.keys) || !d.keys.includes(S.me) || typeof d.to !== 'string') return
+  if (voice.server !== server || voice.channel !== d.from) return // artık o odada değilim: eski istek
+  const m = S.meta.get(server)
+  const mover = m?.members?.find(x => x.key === from)
+  if (!mover || !(mover.admin || mover.owner)) return
+  if (m.owner === S.me && from !== S.me) return // kurucuyu kimse taşıyamaz
+  const ch = voiceChannels(m).find(c => c.id === d.to)
+  if (!ch || ch.id === voice.channel) return
+  voice.join(server, ch.id).then(() => {
+    toast(`${nameOf(from)} seni “${ch.name}” odasına taşıdı.`, 4000)
+    renderAll()
+  }).catch(() => {})
+}
+
+function openMoveModal (server, fromChannel, preselect) {
+  const m = S.meta.get(server)
+  if (!m?.isAdmin) return
+  const people = voice.participants(server, fromChannel).filter(p => !(m.owner === p.key && m.owner !== S.me))
+  const targets = voiceChannels(m).filter(c => c.id !== fromChannel)
+  if (!people.length) return toast('Bu odada taşınabilecek kimse yok.')
+  if (!targets.length) return toast('Taşınacak başka bir ses odası yok.')
+  const src = voiceChannels(m).find(c => c.id === fromChannel)
+  openModal({
+    title: 'Ses odasına taşı',
+    body: `
+      <div class="form">
+        <p class="muted small">“${esc(src?.name || '')}” odasından seçtiklerini başka bir ses odasına taşı. Taşınan kişiye kimin taşıdığı söylenir.</p>
+        <div class="mv-head"><b>Kişiler</b><button class="btn small" id="mv-all">Tümünü seç</button></div>
+        <div class="mv-list">${people.map(p => `<label class="check mv-row"><input type="checkbox" value="${p.key}" ${!preselect || preselect.includes(p.key) ? 'checked' : ''}>${avatarFull(p.key, 24, { badge: false })}<span>${esc(nameOf(p.key))}${p.self ? ' <small class="muted">(sen)</small>' : ''}</span></label>`).join('')}</div>
+        <label>Hedef oda<select id="mv-to">${targets.map(c => `<option value="${c.id}">🔊 ${esc(c.name)}${c.userLimit ? ` (${voice.participants(server, c.id).length}/${c.userLimit})` : ''}</option>`).join('')}</select></label>
+      </div>`,
+    actions: [{ label: 'Vazgeç' }, {
+      label: 'Taşı',
+      kind: 'primary',
+      onClick: (node) => {
+        const keys = $$('.mv-row input:checked', node).map(i => i.value)
+        if (!keys.length) { toast('En az bir kişi seç.'); return false }
+        moveUsers(server, fromChannel, keys, $('#mv-to', node).value)
+      }
+    }]
+  })
+  $('#mv-all')?.addEventListener('click', () => $$('.mv-row input').forEach(i => { i.checked = true }))
+}
+
+// Sürükle-bırak: yönetici, ses odasındaki birini kenar çubuğunda başka bir ses odasının üstüne bırakır
+document.addEventListener('dragstart', (e) => {
+  const vu = e.target.closest?.('.vu[data-key]')
+  if (!vu || !curMeta()?.isAdmin) return
+  const box = vu.closest('.voice-users')
+  e.dataTransfer.setData('text/yanki-move', JSON.stringify({ key: vu.dataset.key, from: box?.dataset.voice }))
+  e.dataTransfer.effectAllowed = 'move'
+  document.body.classList.add('dragging-user')
+})
+document.addEventListener('dragend', () => { document.body.classList.remove('dragging-user'); $$('.ch.drop-on').forEach(x => x.classList.remove('drop-on')) })
+document.addEventListener('dragover', (e) => {
+  const ch = e.target.closest?.('.ch.voice')
+  if (!ch || !e.dataTransfer.types.includes('text/yanki-move')) return
+  e.preventDefault()
+  $$('.ch.drop-on').forEach(x => x !== ch && x.classList.remove('drop-on'))
+  ch.classList.add('drop-on')
+})
+document.addEventListener('drop', (e) => {
+  const ch = e.target.closest?.('.ch.voice')
+  const raw = e.dataTransfer?.getData('text/yanki-move')
+  if (!ch || !raw) return
+  e.preventDefault()
+  ch.classList.remove('drop-on')
+  try {
+    const { key, from } = JSON.parse(raw)
+    if (from && from !== ch.dataset.id) moveUsers(S.server, from, [key], ch.dataset.id)
+  } catch {}
+})
+
+// =====================================================================
+// 1.6.8: Profil yedeği (dışa aktar / içe aktar)
+// =====================================================================
+// Yedek; kimlik anahtarını, profili, sunucu ve özel sohbet kayıtlarını ve bu bilgisayardaki
+// YANKI ayarlarını içerir. Kimlik anahtarı içerdiği için bir parolayla şifrelenir.
+function localSnapshot () {
+  const out = {}
+  let size = 0
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i)
+    if (!k || !k.startsWith('yanki.')) continue
+    const v = localStorage.getItem(k)
+    if (size + v.length > 4 * 1024 * 1024) continue
+    size += v.length
+    out[k] = v
+  }
+  return out
+}
+
+function openExportModal () {
+  openModal({
+    title: 'Profili dışa aktar',
+    body: `
+      <div class="form">
+        <p>Kimliğin (şifreleme anahtarın), profilin, sunucuların, özel mesajların ve YANKI ayarların tek bir <b>.yanki</b> dosyasına kaydedilir. Format atınca ya da yeni bilgisayara geçince bu dosyayla aynı kullanıcı olarak devam edersin.</p>
+        <p class="muted small">${icon('shield', 13)} Dosya, kimliğini içerdiği için belirlediğin parolayla şifrelenir. Parolayı unutursan dosya açılamaz. Dosyayı kimseyle paylaşma: elinde bulunduran senin adına konuşabilir.</p>
+        <label>Parola (en az 8 karakter)<input type="password" id="bk-p1" autocomplete="new-password"></label>
+        <label>Parola (tekrar)<input type="password" id="bk-p2" autocomplete="new-password"></label>
+      </div>`,
+    actions: [{ label: 'Vazgeç' }, {
+      label: 'Dışa aktar…',
+      kind: 'primary',
+      onClick: async (node) => {
+        const p1 = $('#bk-p1', node).value; const p2 = $('#bk-p2', node).value
+        if (p1.length < 8) { toast('Parola en az 8 karakter olmalı.'); return false }
+        if (p1 !== p2) { toast('Parolalar aynı değil.'); return false }
+        const r = await api.backupExport(p1, localSnapshot())
+        if (r?.canceled) return false
+        if (!r?.ok) { toast(r?.error || 'Yedek oluşturulamadı.'); return false }
+        settings.lastBackup = Date.now(); saveSettings()
+        toast('Profil yedeği kaydedildi. Dosyayı USB bellek ya da bulut gibi güvenli bir yerde sakla.', 6000)
+      }
+    }]
+  })
+}
+
+async function openImportFlow () {
+  const info = await api.backupPick()
+  if (!info || info.canceled) return
+  if (!info.ok) return toast(info.error || 'Bu dosya bir YANKI yedeği değil.')
+  const same = info.me === S.me
+  openModal({
+    title: 'Yedekten geri yükle',
+    body: `
+      <div class="form">
+        <div class="bk-card">${icon('user', 22)}<span><b>${esc(info.name || 'Adsız')}</b><small>${new Date(info.at).toLocaleString('tr-TR')} tarihli yedek · ${esc(info.me.slice(0, 8))}…</small></span></div>
+        ${same ? '<p class="muted small">Bu yedek şu anki kimliğine ait; kayıtlar yedektekilerle değiştirilecek.</p>' : `<p class="warn-text small">Şu anki kimliğin (${esc((S.profile.name || 'Adsız'))}) bu bilgisayarda yedekteki kimlikle değiştirilecek. Eski veriler silinmez; YANKI veri klasöründe "p2p-onceki-…" adıyla saklanır.</p>`}
+        <p class="muted small">Aynı yedeği iki bilgisayarda aynı anda kullanma: ikisi de aynı kişi gibi görünür ve bağlantılar karışır.</p>
+        <label>Yedeğin parolası<input type="password" id="bk-pw" autocomplete="current-password"></label>
+      </div>`,
+    actions: [{ label: 'Vazgeç' }, {
+      label: 'Geri yükle ve yeniden başlat',
+      kind: 'primary',
+      onClick: async (node) => {
+        const pw = $('#bk-pw', node).value
+        if (!pw) { toast('Parolayı gir.'); return false }
+        try { await voice?.leave?.() } catch {}
+        const r = await api.backupImport(info.token, pw)
+        if (!r?.ok) { toast(r?.error === 'password' ? 'Parola yanlış.' : (r?.error || 'Geri yüklenemedi.')); return false }
+        toast('Yedek geri yüklendi, YANKI yeniden başlıyor…', 5000)
+      }
+    }]
+  })
+}
+
+function backupSectionHTML () {
+  const last = settings.lastBackup
+  return `
+    <h4>Profil yedeği</h4>
+    <p class="muted small">Format atmadan ya da bilgisayar değiştirmeden önce profilini dışa aktar; YANKI'yı yeniden kurunca içe aktararak aynı kullanıcı olarak devam et.${last ? ` Son yedek: ${new Date(last).toLocaleDateString('tr-TR')}.` : ''}</p>
+    <div class="row gap"><button class="btn small" data-act="backup-export">${icon('download', 14)} Profili dışa aktar</button><button class="btn small" data-act="backup-import">${icon('upload', 14)} Yedekten geri yükle</button></div>`
+}
+
+// =====================================================================
+// 1.6.8: Bilgisayar açılınca YANKI'yı başlat
+// =====================================================================
+async function autostartBox (box) {
+  if (!box) return
+  const st = await api.autostartGet?.().catch(() => null)
+  if (!st?.supported) { box.innerHTML = ''; return }
+  box.innerHTML = `
+    <label class="check"><input type="checkbox" id="as-on" ${st.on ? 'checked' : ''}> ${S.platform === 'darwin' ? 'Mac' : 'Windows'} açılınca YANKI'yı başlat</label>
+    <label class="check sub ${st.on ? '' : 'dim'}"><input type="checkbox" id="as-hidden" ${st.hidden ? 'checked' : ''} ${st.on ? '' : 'disabled'}> Pencereyi açmadan, ${S.platform === 'darwin' ? 'menü çubuğunda' : 'görev çubuğunun sağındaki simgelerde'} başlasın</label>`
+  const apply = async () => {
+    const r = await api.autostartSet({ on: $('#as-on', box).checked, hidden: $('#as-hidden', box).checked }).catch(() => null)
+    if (r && r.on !== $('#as-on', box).checked) toast('Ayar uygulanamadı (yalnızca kurulu YANKI\'da çalışır).')
+    autostartBox(box)
+  }
+  $('#as-on', box).addEventListener('change', apply)
+  $('#as-hidden', box).addEventListener('change', apply)
+}
+
+Object.assign(window, { autostartBox, moveUsers, onMoveEph, openMoveModal, openExportModal, openImportFlow, backupSectionHTML, say, hookAnnouncements, startPip, stopPip, togglePip, pipOn, screenQualityMenu, applyPtt, pttPane, keyLabel, onGameEph, lobbiesIn, openGames, loadGames, STATUS, statusOf, isDnd, setMyStatus, statusMenu, startStats, noteSent, bump, publishStats, badgesHTML, versionHTML, fmtDur, sinceHTML, applyA11y, a11yPane, verCmp, postponeUpdate, onUpdateReady, installUpdate, updBanner, fmtRate, netLine, openNetStats, refreshNetStats, stageFiles, stagedFilesHTML, takeStagedFiles, filesHTML, updateFileCards, downloadFileFrom, onFileProgress, openLink, fmtSize, GROUP_ICONS, groupBadges, INVITE_REASONS, errText, openInviteModal, renderLock, plainText, mentionsToNames, namesToMentions, mentionMap, renderMentionHints, closeMentions, bindMentions, addMention, clearMention, mentionCount, serverMentions, canPoll, openPollCreator, startDM, openMiniDM, closeMiniDM, bindMiniDM, miniOnDM, loadMini, groupChip, groupById, openGroupsModal, groupMenu, voiceAllowed, onUpdateAvailable, updateProgress, openUpdateModal, checkForUpdates, showWhatsNew, maybeShowWhatsNew })

@@ -5,6 +5,8 @@ const fs = require('fs')
 const { P2PNode } = require('./src/p2p/node')
 const { ActivityDetector } = require('./src/activity')
 const { PushToTalk } = require('./src/ptt')
+const backup = require('./src/backup')
+const os = require('os')
 const { Updater } = require('./src/updater')
 const UPDATE_REPO = (require('./package.json').yanki || {}).updateRepo || 'ReaLPoSSiBiLiTY/YANKI'
 
@@ -51,6 +53,39 @@ let closeToTray = true // arayüz ayarından gelir
 let trayHintShown = false
 let quitting = false
 let ptt = null
+const pendingBackups = new Map() // içe aktarma için seçilen yedekler (belirteç -> bilgi)
+
+// ---------- Bilgisayar açılınca başlat ----------
+// Windows'ta kayıt "--autostart" bağımsız değişkeniyle eklenir; macOS'ta oturum öğesi olarak.
+const autostartFile = () => path.join(app.getPath('userData'), 'autostart.json')
+const autostartSupported = () => process.platform === 'win32' || process.platform === 'darwin'
+function autostartPrefs () { try { return { hidden: true, ...JSON.parse(fs.readFileSync(autostartFile(), 'utf8')) } } catch { return { hidden: true } } }
+function autostartGet () {
+  if (!autostartSupported()) return { supported: false, on: false, hidden: true }
+  let on = false
+  try {
+    const st = process.platform === 'win32' ? app.getLoginItemSettings({ path: process.execPath, args: ['--autostart'] }) : app.getLoginItemSettings()
+    on = !!(st.openAtLogin || st.executableWillLaunchAtLogin)
+  } catch {}
+  return { supported: true, on, hidden: autostartPrefs().hidden !== false }
+}
+function autostartSet ({ on, hidden }) {
+  if (!autostartSupported() || !app.isPackaged) return autostartGet()
+  try { fs.writeFileSync(autostartFile(), JSON.stringify({ hidden: hidden !== false })) } catch {}
+  if (process.platform === 'win32') app.setLoginItemSettings({ openAtLogin: !!on, path: process.execPath, args: ['--autostart'] })
+  else app.setLoginItemSettings({ openAtLogin: !!on })
+  return autostartGet()
+}
+// Bu açılış, bilgisayar açılırken mi oldu? (öyleyse ve istenmişse pencere gösterilmez, simgede bekler)
+function launchedAtLogin () {
+  if (process.argv.includes('--autostart')) return true
+  if (process.platform === 'darwin') {
+    try { if (app.getLoginItemSettings().wasOpenedAtLogin) return true } catch {}
+    try { return autostartGet().on && os.uptime() < 180 } catch {}
+  }
+  return false
+}
+const startHidden = () => launchedAtLogin() && autostartPrefs().hidden !== false
 
 // Pencereyi kapatınca uygulama görev çubuğunun sağındaki simgeye (macOS'ta menü çubuğuna) iner;
 // tamamen kapatmak için simgeye sağ tıklayıp "Çıkış" seçilir.
@@ -100,7 +135,10 @@ function send (ev) {
 }
 
 function createWindow () {
+  const hiddenStart = !createWindow.shownOnce && startHidden()
+  createWindow.shownOnce = true
   win = new BrowserWindow({
+    show: !hiddenStart,
     width: 1460,
     height: 920,
     minWidth: 1000,
@@ -120,6 +158,11 @@ function createWindow () {
     }
   })
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'))
+  if (hiddenStart) {
+    win.webContents.once('did-finish-load', () => send({ type: 'window', hidden: true }))
+    if (process.platform === 'darwin') app.dock?.hide?.()
+    win.once('show', () => { if (process.platform === 'darwin') app.dock?.show?.() })
+  }
 
   // backgroundThrottling kapalı olduğu için sayfa küçültülünce kendiliğinden "gizli" sayılmaz;
   // arayüz gereksiz çizim yapmasın diye durumu kendimiz bildiriyoruz
@@ -201,6 +244,51 @@ function registerIpc () {
   h('p2p:canCreate', () => node.canCreateServer())
   h('net:stats', () => node.netStats())
   h('status:set', (s) => node.setStatus(s))
+  h('autostart:get', () => autostartGet())
+  h('autostart:set', (o) => autostartSet(o && typeof o === 'object' ? o : {}))
+
+  // ---------- Profil yedeği ----------
+  h('backup:export', async (password, local) => {
+    const safe = String(node.profile?.name || 'profil').replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 30) || 'profil'
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Profil yedeğini kaydet',
+      defaultPath: path.join(app.getPath('documents'), `YANKI-${safe}-${new Date().toISOString().slice(0, 10)}.yanki`),
+      filters: [{ name: 'YANKI profil yedeği', extensions: ['yanki'] }]
+    })
+    if (r.canceled || !r.filePath) return { canceled: true }
+    try {
+      const buf = backup.exportBackup(app.getPath('userData'), password, local, { me: node.me, name: node.profile?.name })
+      fs.writeFileSync(r.filePath, buf)
+      return { ok: true }
+    } catch (e) { return { ok: false, error: e.message } }
+  })
+  h('backup:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Profil yedeğini seç', properties: ['openFile'], filters: [{ name: 'YANKI profil yedeği', extensions: ['yanki'] }] })
+    if (r.canceled || !r.filePaths?.[0]) return { canceled: true }
+    let buf
+    try { const st = fs.statSync(r.filePaths[0]); if (st.size > 800 * 1024 * 1024) throw new Error(); buf = fs.readFileSync(r.filePaths[0]) } catch { return { ok: false, error: 'Dosya okunamadı.' } }
+    const info = backup.readInfo(buf)
+    if (!info) return { ok: false, error: 'Bu dosya bir YANKI profil yedeği değil.' }
+    const token = require('crypto').randomBytes(12).toString('hex')
+    pendingBackups.clear()
+    pendingBackups.set(token, info)
+    return { ok: true, token, me: info.me, name: info.name, at: info.at }
+  })
+  h('backup:import', async (token, password) => {
+    const info = pendingBackups.get(token)
+    if (!info) return { ok: false, error: 'Yedek dosyasını yeniden seç.' }
+    let payload
+    try { payload = backup.decrypt(info, String(password || '')) } catch (e) { return { ok: false, error: e.code === 'password' ? 'password' : e.message } }
+    pendingBackups.clear()
+    // Ağı kapat, verileri değiştir, yeniden başlat
+    activity?.stop(); ptt?.stop()
+    try { await Promise.race([node.destroy(), new Promise(r => setTimeout(r, 1500))]) } catch {}
+    try { backup.restore(app.getPath('userData'), payload) } catch (e) { return { ok: false, error: 'Geri yüklenemedi: ' + e.message } }
+    setTimeout(() => { app.relaunch({ args: process.argv.slice(1).filter(a => a !== '--autostart') }); app.exit(0) }, 600)
+    return { ok: true }
+  })
+  h('backup:takeLocal', () => backup.takeLocal(app.getPath('userData')))
+
   h('ptt:config', (cfg) => {
     if (!ptt) ptt = new PushToTalk(send, systemPreferences)
     return ptt.configure(cfg && typeof cfg === 'object' ? { on: !!cfg.on, key: cfg.key && typeof cfg.key === 'object' ? { t: cfg.key.t === 'mouse' ? 'mouse' : 'key', code: String(cfg.key.code || '').slice(0, 30), b: Number(cfg.key.b) } : null } : {})
